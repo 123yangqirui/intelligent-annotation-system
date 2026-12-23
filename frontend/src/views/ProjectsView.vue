@@ -29,7 +29,17 @@ const activeProjects = computed(() =>
 );
 async function load() {
   try {
-    projects.value = await api("/projects");
+    // Search and dashboard totals cover all projects visible to this user.
+    const result: any[] = [];
+    const limit = 200;
+    for (;;) {
+      const page = await api<any[]>(
+        `/projects?offset=${result.length}&limit=${limit}`,
+      );
+      result.push(...page);
+      if (page.length < limit) break;
+    }
+    projects.value = result;
   } catch (e) {
     error.value = (e as Error).message;
   }

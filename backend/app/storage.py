@@ -25,8 +25,17 @@ def put(data: bytes, suffix="bin"):
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             temp = path.with_suffix("." + str(uuid4()) + ".tmp")
-            temp.write_bytes(data)
-            temp.replace(path)
+            try:
+                temp.write_bytes(data)
+                try:
+                    temp.replace(path)
+                except PermissionError:
+                    # Windows can reject replacement while another writer or reader holds the file.
+                    # The destination key already identifies the same content.
+                    if not path.is_file():
+                        raise
+            finally:
+                temp.unlink(missing_ok=True)
     return key
 
 

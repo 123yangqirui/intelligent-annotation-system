@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
+    from redis import Redis
+    from redis.exceptions import ConnectionError as RedisConnectionError
 
     url = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{tmp_path}/test.sqlite"
     from sqlalchemy.engine import make_url
@@ -24,6 +26,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("STORAGE_ROOT", str(tmp_path / "objects"))
     monkeypatch.setenv("REDIS_CACHE_URL", "redis://127.0.0.1:1/0")
     monkeypatch.setenv("REDIS_BROKER_URL", "redis://127.0.0.1:1/0")
+
+    # Simulate the offline service at the command boundary. A refused TCP
+    # connection can take a full second per login on Windows.
+    def redis_offline(*args, **kwargs):
+        raise RedisConnectionError("Redis offline in isolated tests")
+
+    monkeypatch.setattr(Redis, "execute_command", redis_offline)
     monkeypatch.setenv("MONGODB_URI", "mongodb://127.0.0.1:1")
     monkeypatch.setenv("MONGODB_DATABASE", "annotation_test_events")
     from app.config import settings

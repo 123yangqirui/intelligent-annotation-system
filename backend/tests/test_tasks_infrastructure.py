@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import timedelta
 from uuid import uuid4
 from types import SimpleNamespace
@@ -21,6 +22,39 @@ def make_job(db, accounts, project, kind="invalid", config=None, ids=None):
         str(uuid4()),
         ids,
     )
+
+
+def test_job_list_groups_all_item_counts_in_one_query(client, accounts, workspace):
+    from sqlalchemy import event
+    from app.db import engine
+
+    project, _, _, headers, item = text_item(client, workspace)
+    with session_scope() as db:
+        empty = make_job(db, accounts, project)
+        pending = make_job(db, accounts, project, ids=[item["id"]])
+        done = make_job(db, accounts, project, ids=[item["id"]])
+        db.flush()
+        db.execute(
+            update(JobItem).where(JobItem.job_id == done.id).values(status="succeeded")
+        )
+
+    queries = []
+
+    def capture(conn, cursor, statement, *args):
+        if "from job_items" in statement.lower():
+            queries.append(statement)
+
+    event.listen(engine(), "before_cursor_execute", capture)
+    try:
+        response = client.get(f"/api/v1/projects/{project['id']}/jobs", headers=headers)
+    finally:
+        event.remove(engine(), "before_cursor_execute", capture)
+    assert response.status_code == 200
+    counts = {job["id"]: job["counts"] for job in response.json()}
+    assert len(queries) == 1
+    assert sum(counts[empty.id].values()) == 0
+    assert counts[pending.id]["pending"] == 1
+    assert counts[done.id]["succeeded"] == 1 and counts[done.id]["pending"] == 0
 
 
 def test_job_cancellation_after_model_call_does_not_save_revision(
@@ -163,7 +197,8 @@ def test_cli_configure_and_seed_are_idempotent(env, tmp_path, monkeypatch):
     key = (root / ".env").read_text()
     cli.main()
     assert (root / ".env").read_text() == key
-    assert (root / ".env").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert (root / ".env").stat().st_mode & 0o777 == 0o600
     monkeypatch.setattr("sys.argv", ["cli", "seed-demo"])
     cli.main()
     cli.main()

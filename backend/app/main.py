@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 from app.api import router
 from app.agent.api import router as agent_router
+from app.learning_api import router as learning_router
 
 logger = logging.getLogger("annotation")
 
@@ -41,6 +42,7 @@ app = FastAPI(
 )
 app.include_router(router)
 app.include_router(agent_router)
+app.include_router(learning_router)
 
 
 @app.exception_handler(RequestValidationError)

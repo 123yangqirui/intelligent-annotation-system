@@ -10,6 +10,11 @@ test('Text extraction drops scripts/navigation and records source',()=>{
   const row=JSON.parse(result.data);assert.equal(row.text,'需要退款');assert.equal(row.source_url,'http://example.com');assert.equal(result.name,'collected.jsonl')
 })
 test('Empty text is not imported',()=>assert.throws(()=>payload(Buffer.from('<script>only()</script>'),'text','http://example.com'),/没有提取/))
+test('HTML extraction preserves nested text and entities, omitting non-content subtrees',()=>{
+  const html = '<title>页面标题</title><main>第一<b>段</b> &amp; 第二段😀<template>隐藏</template><noscript>备用</noscript></main><footer>尾注</footer>'
+  const row = JSON.parse(payload(Buffer.from(html), 'text', 'https://example.com').data)
+  assert.equal(row.text, '第一段 & 第二段😀')
+})
 test('Image bytes are preserved',()=>{const data=Buffer.from([1,2,3]);assert.deepEqual(payload(data,'image','http://example.com').data,data)})
 test('Network response contract uses redirect rejection',async()=>{
   const result=await collect('http://example.com','text',async(url,options)=>{assert.equal(options.redirect,'error');return {ok:true,body:[Buffer.from('<p>资料</p>')]}})

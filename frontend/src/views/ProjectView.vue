@@ -4,6 +4,7 @@ import { workLabels, jobLabels, jobTypes, statusTone } from "../domain/status";
 import { useRoute, RouterLink } from "vue-router";
 import { api, post, jobHeaders, download, user } from "../api/http";
 import AgentPanel from "../components/AgentPanel.vue";
+import ActiveLearningPanel from "../components/ActiveLearningPanel.vue";
 import AppIcon from "../components/AppIcon.vue";
 const route = useRoute();
 const id = String(route.params.id);
@@ -16,7 +17,7 @@ const models = ref<any[]>([]);
 const exports = ref<any[]>([]);
 const audit = ref<any[]>([]);
 const members = ref<any[]>([]);
-const tab = ref("data");
+const tab = ref(route.query.learning ? "learning" : "data");
 const error = ref("");
 const notice = ref("");
 const busy = ref(false);
@@ -45,7 +46,7 @@ const canAnnotate = computed(
     ["admin", "owner", "annotator"].includes(project.value?.role) &&
     project.value?.status === "active",
 );
-const format = ref("jsonl");
+const format = ref("");
 const purpose = ref("none");
 const split = ref("train");
 const file = ref<File | null>(null);
@@ -62,6 +63,7 @@ const tabs = [
   ["data", "数据"],
   ["schema", "标签规范"],
   ["jobs", "后台任务"],
+  ["learning", "主动学习"],
   ["exports", "导出"],
   ["members", "成员"],
   ["training", "训练与评估"],
@@ -69,7 +71,16 @@ const tabs = [
   ["agent", "Agent 助手"],
 ];
 const offset = ref(0);
+const pageSize = 50;
+const hasNext = ref(false);
+const reviewOffset = ref(0);
+const hasMoreReviews = ref(false);
+const base = `/projects/${id}`;
+let loadedDatasets = false;
+let pollVersion = 0;
+let polling = false;
 const filterState = ref("");
+const filterSplit = ref("");
 const reviewQueue = ref<any[]>([]);
 const canManage = computed(
   () =>
@@ -82,7 +93,7 @@ const canReview = computed(() =>
 const visibleTabs = computed(() =>
   tabs.filter(
     ([key]) =>
-      ["data", "jobs"].includes(key!) ||
+      ["data", "jobs", "learning"].includes(key!) ||
       (["schema", "exports", "members", "training", "audit", "agent"].includes(
         key!,
       ) &&
@@ -92,6 +103,7 @@ const visibleTabs = computed(() =>
 );
 async function action(fn: () => Promise<void>) {
   if (busy.value) return;
+  pollVersion++;
   error.value = "";
   notice.value = "";
   busy.value = true;
@@ -103,36 +115,82 @@ async function action(fn: () => Promise<void>) {
     busy.value = false;
   }
 }
-async function load() {
-  project.value = await api(`/projects/${id}`);
-  [schemas.value, datasets.value, models.value] = await Promise.all([
-    api(`/projects/${id}/schemas`),
-    api(`/projects/${id}/datasets`),
-    api(`/projects/${id}/models`),
-  ]);
+async function loadDatasets() {
+  datasets.value = await api(`${base}/datasets`);
+  if (!loadedDatasets || (datasetId.value && !selectedDataset.value)) {
+    datasetId.value = datasets.value[0]?.id || "";
+    offset.value = 0;
+  }
+  loadedDatasets = true;
+}
+async function loadModels() {
+  models.value = await api(`${base}/models`);
   if (!models.value.some((model) => model.id === modelId.value))
     modelId.value = "";
-  format.value =
-    project.value.task_type === "text_classification" ? "jsonl" : "yolo";
-  if (!datasetId.value) datasetId.value = datasets.value[0]?.id || "";
-  await refreshItems();
-  jobs.value = await api(`/projects/${id}/jobs`);
-  if (project.value.role === "owner" || user.value?.is_admin) {
-    exports.value = await api(`/projects/${id}/exports`);
-    members.value = await api(`/projects/${id}/members`);
-    audit.value = await api(`/projects/${id}/audit`);
+}
+async function load() {
+  project.value = await api(base);
+  if (!visibleTabs.value.some(([key]) => key === tab.value)) tab.value = "data";
+  if (!format.value)
+    format.value =
+      project.value.task_type === "text_classification" ? "jsonl" : "yolo";
+  switch (tab.value) {
+    case "data":
+      await Promise.all([
+        loadDatasets().then(refreshItems),
+        canManage.value && loadModels(),
+      ]);
+      break;
+    case "schema":
+      schemas.value = await api(`${base}/schemas`);
+      break;
+    case "reviews":
+      await refreshReviews(0);
+      break;
+    case "jobs":
+      jobs.value = await api(`${base}/jobs`);
+      break;
+    case "exports":
+      [exports.value] = await Promise.all([
+        api<any[]>(`${base}/exports`),
+        loadDatasets(),
+      ]);
+      break;
+    case "members":
+      [members.value, allUsers.value] = await Promise.all([
+        api<any[]>(`${base}/members`),
+        user.value?.is_admin ? api<any[]>("/admin/users") : [],
+      ]);
+      break;
+    case "audit":
+      audit.value = await api(`${base}/audit`);
+      break;
+    case "training":
+    case "learning":
+    case "agent":
+      await Promise.all([loadDatasets(), canManage.value && loadModels()]);
   }
-  if (canReview.value) reviewQueue.value = await api(`/projects/${id}/reviews`);
-  if (user.value?.is_admin) allUsers.value = await api("/admin/users");
+}
+async function refreshReviews(start: number) {
+  const page = await api<any[]>(
+    `${base}/reviews?offset=${start}&limit=${pageSize + 1}`,
+  );
+  reviewQueue.value = page.slice(0, pageSize);
+  hasMoreReviews.value = page.length > pageSize;
+  reviewOffset.value = start;
 }
 async function refreshItems() {
   const params = new URLSearchParams({
     offset: String(offset.value),
-    limit: "50",
+    limit: String(pageSize + 1),
   });
   if (datasetId.value) params.set("dataset_id", datasetId.value);
+  if (datasetId.value && filterSplit.value)
+    params.set("split", filterSplit.value);
   if (filterState.value) params.set("state", filterState.value);
-  items.value = await api(`/projects/${id}/items?${params}`);
+  const page = await api<any[]>(`${base}/items?${params}`);
+  items.value = page.slice(0, pageSize);
+  hasNext.value = page.length > pageSize;
 }
 async function createSchema() {
   await action(async () => {
@@ -161,6 +219,8 @@ async function newDataset() {
       `/projects/${id}/datasets?name=${encodeURIComponent(datasetName.value || "手工数据集")}`,
     );
     datasetId.value = data.id;
+    filterSplit.value = "";
+    offset.value = 0;
     await load();
   });
 }
@@ -204,6 +264,7 @@ async function forkData() {
   await action(async () => {
     const fork: any = await post(`/datasets/${datasetId.value}/fork`);
     datasetId.value = fork.id;
+    offset.value = 0;
     await load();
   });
 }
@@ -283,13 +344,35 @@ async function evaluate() {
     await load();
   });
 }
-onMounted(async () => {
-  await action(load);
-  timer = window.setInterval(async () => {
-    try {
-      jobs.value = await api(`/projects/${id}/jobs`);
-    } catch {}
-  }, 3000);
+async function poll() {
+  if (busy.value || polling || document.hidden) return;
+  const current = tab.value;
+  if (current !== "jobs" && current !== "exports") return;
+  if (
+    current === "exports" &&
+    !exports.value.some(
+      (item) =>
+        !item.object_key &&
+        ["queued", "running", "cancel_requested"].includes(item.job_status),
+    )
+  )
+    return;
+  polling = true;
+  const version = pollVersion;
+  try {
+    const page = await api<any[]>(`${base}/${current}`);
+    if (version !== pollVersion || current !== tab.value) return;
+    if (current === "jobs") jobs.value = page;
+    else exports.value = page;
+  } catch {
+    // Keep the last successful list and retry on the next tick.
+  } finally {
+    polling = false;
+  }
+}
+onMounted(() => {
+  timer = window.setInterval(poll, 3000);
+  void action(load);
 });
 onUnmounted(() => window.clearInterval(timer));
 </script>
@@ -362,6 +445,7 @@ onUnmounted(() => window.clearInterval(timer));
         :key="key"
         :class="{ active: tab === key }"
         role="tab"
+        :disabled="busy"
         :aria-selected="tab === key"
         @click="
           tab = key!;
@@ -373,6 +457,17 @@ onUnmounted(() => window.clearInterval(timer));
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
+    <ActiveLearningPanel
+      v-if="tab === 'learning'"
+      :project-id="id"
+      :task-type="project.task_type"
+      :datasets="datasets"
+      :models="models"
+      :dataset-id="datasetId"
+      :can-manage="canManage"
+      :can-annotate="canAnnotate"
+      :experiment-id="String(route.query.learning || '')"
+    />
     <AgentPanel
       v-if="tab === 'agent'"
       :project-id="id"
@@ -452,6 +547,23 @@ onUnmounted(() => window.clearInterval(timer));
         </tbody>
       </table>
       <p v-if="!reviewQueue.length" class="empty muted">当前没有待审核提交。</p>
+      <div v-if="reviewOffset || hasMoreReviews" class="row-between pagination">
+        <button
+          class="btn"
+          :disabled="busy || !reviewOffset"
+          @click="action(() => refreshReviews(reviewOffset - pageSize))"
+        >
+          上一页
+        </button>
+        <span>第 {{ reviewOffset / pageSize + 1 }} 页</span>
+        <button
+          class="btn"
+          :disabled="busy || !hasMoreReviews"
+          @click="action(() => refreshReviews(reviewOffset + pageSize))"
+        >
+          下一页
+        </button>
+      </div>
     </section>
     <section
       v-if="tab === 'data'"
@@ -463,8 +575,10 @@ onUnmounted(() => window.clearInterval(timer));
           <label for="dataset-selection">数据版本</label>
           <select
             id="dataset-selection"
+            :disabled="busy"
             v-model="datasetId"
             @change="
+              filterSplit = '';
               offset = 0;
               action(refreshItems);
             "
@@ -515,9 +629,25 @@ onUnmounted(() => window.clearInterval(timer));
             </div>
           </div>
           <div class="table-filter-bar">
+            <select
+              v-if="datasetId"
+              v-model="filterSplit"
+              :disabled="busy"
+              aria-label="筛选数据划分"
+              @change="
+                offset = 0;
+                action(refreshItems);
+              "
+            >
+              <option value="">全部划分</option>
+              <option value="train">训练集 train</option>
+              <option value="val">验证集 val</option>
+              <option value="test">测试集 test</option>
+            </select>
             <span class="muted small">当前页 {{ items.length }} 条</span
             ><select
               v-model="filterState"
+              :disabled="busy"
               aria-label="筛选标注状态"
               @change="
                 offset = 0;
@@ -582,23 +712,23 @@ onUnmounted(() => window.clearInterval(timer));
           </div>
           <div class="row-between pagination">
             <span class="muted small"
-              >第 {{ Math.floor(offset / 50) + 1 }} 页 · 每页 50 条</span
+              >第 {{ offset / pageSize + 1 }} 页 · 每页 {{ pageSize }} 条</span
             >
             <div class="inline-controls">
               <button
                 class="btn"
-                :disabled="offset === 0"
+                :disabled="busy || offset === 0"
                 @click="
-                  offset = Math.max(0, offset - 50);
+                  offset = Math.max(0, offset - pageSize);
                   action(refreshItems);
                 "
               >
                 上一页</button
               ><button
                 class="btn"
-                :disabled="items.length < 50"
+                :disabled="busy || !hasNext"
                 @click="
-                  offset += 50;
+                  offset += pageSize;
                   action(refreshItems);
                 "
               >
@@ -774,7 +904,7 @@ onUnmounted(() => window.clearInterval(timer));
         <pre v-if="job.result">{{ JSON.stringify(job.result, null, 2) }}</pre>
         <div class="inline-controls">
           <button
-            v-if="['queued', 'running'].includes(job.status)"
+            v-if="canManage && ['queued', 'running'].includes(job.status)"
             class="btn"
             @click="
               action(async () => {
@@ -786,6 +916,10 @@ onUnmounted(() => window.clearInterval(timer));
             取消</button
           ><button
             v-if="
+              canManage &&
+              job.type !== 'agent' &&
+              job.type !== 'active_sampling' &&
+              !job.config?.active_round_id &&
               ['failed', 'partially_failed', 'cancelled'].includes(job.status)
             "
             class="btn"
@@ -821,7 +955,24 @@ onUnmounted(() => window.clearInterval(timer));
           导出固定数据、规范与修订快照，只包含人工审核通过的结果。
         </p>
         <div class="inline-controls">
-          <select v-model="format">
+          <select
+            v-model="datasetId"
+            aria-label="导出数据版本"
+            :disabled="busy"
+            @change="offset = 0"
+          >
+            <option value="">选择已发布的数据版本</option>
+            <option
+              v-for="dataset in datasets"
+              :key="dataset.id"
+              :value="dataset.id"
+              :disabled="dataset.status !== 'ready'"
+            >
+              {{ dataset.name }} ·
+              {{ datasetLabels[dataset.status] || dataset.status }}
+            </option>
+          </select>
+          <select v-model="format" aria-label="导出格式">
             <option v-if="project.task_type === 'text_classification'">
               jsonl
             </option>
@@ -832,7 +983,18 @@ onUnmounted(() => window.clearInterval(timer));
             <option v-if="project.task_type === 'image_detection'">
               coco
             </option></select
-          ><button class="btn primary" @click="exportData">创建导出</button>
+          ><button
+            class="btn primary"
+            :disabled="
+              busy ||
+              !canManage ||
+              selectedDataset?.status !== 'ready' ||
+              !project.active_schema_id
+            "
+            @click="exportData"
+          >
+            创建导出
+          </button>
         </div>
       </div>
       <article
@@ -852,7 +1014,11 @@ onUnmounted(() => window.clearInterval(timer));
             )
           "
         >
-          {{ item.object_key ? "下载 ZIP" : "正在准备" }}
+          {{
+            item.object_key
+              ? "下载 ZIP"
+              : jobLabels[item.job_status] || "正在准备"
+          }}
         </button>
       </article>
     </section>

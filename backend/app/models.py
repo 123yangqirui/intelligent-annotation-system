@@ -7,6 +7,7 @@ from sqlalchemy import (
     String,
     Text,
     Integer,
+    Float,
     Boolean,
     DateTime,
     ForeignKey,
@@ -378,3 +379,52 @@ class AgentToolCall(Base):
     duration_ms = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), nullable=False, default=now)
     __table_args__ = (UniqueConstraint("run_id", "phase", "step_index"),)
+
+
+class LearningExperiment(Base):
+    __tablename__ = "active_learning_experiments"
+    id = Column(String(36), primary_key=True, default=uid)
+    project_id = Column(ForeignKey("projects.id"), nullable=False, index=True)
+    dataset_id = Column(ForeignKey("dataset_versions.id"), nullable=False)
+    schema_id = Column(ForeignKey("label_schema_versions.id"), nullable=False)
+    name = Column(String(100), nullable=False)
+    budget = Column(Integer, nullable=False)
+    batch_size = Column(Integer, nullable=False)
+    seed = Column(Integer, nullable=False)
+    initial_snapshot = Column(J, nullable=False)
+    closed = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now)
+
+
+class LearningRound(Base):
+    __tablename__ = "active_learning_rounds"
+    id = Column(String(36), primary_key=True, default=uid)
+    experiment_id = Column(ForeignKey("active_learning_experiments.id"), nullable=False)
+    number = Column(Integer, nullable=False)
+    strategy = Column(String(24), nullable=False)
+    model_id = Column(ForeignKey("model_specs.id"))
+    job_id = Column(ForeignKey("jobs.id"), nullable=False, unique=True)
+    training_job_id = Column(ForeignKey("jobs.id"))
+    evaluation_job_id = Column(ForeignKey("jobs.id"))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=now)
+    __table_args__ = (UniqueConstraint("experiment_id", "number"),)
+
+
+class LearningSample(Base):
+    __tablename__ = "active_learning_samples"
+    round_id = Column(ForeignKey("active_learning_rounds.id"), primary_key=True)
+    item_id = Column(ForeignKey("data_items.id"), primary_key=True, index=True)
+    rank = Column(Integer, nullable=False)
+    score = Column(Float)
+    reason = Column(String(100), nullable=False)
+    prediction_id = Column(ForeignKey("annotation_revisions.id"))
+    __table_args__ = (UniqueConstraint("round_id", "rank"),)
+
+
+class AnnotationFeedback(Base):
+    __tablename__ = "annotation_feedback"
+    revision_id = Column(ForeignKey("annotation_revisions.id"), primary_key=True)
+    round_id = Column(ForeignKey("active_learning_rounds.id"), nullable=False, index=True)
+    item_id = Column(ForeignKey("data_items.id"), nullable=False)
+    outcome = Column(String(16), nullable=False)
+    active_seconds = Column(Integer, nullable=False)

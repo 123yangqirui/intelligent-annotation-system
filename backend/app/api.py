@@ -15,6 +15,7 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, func, update, text
+from sqlalchemy.orm import defer
 from .db import get_db
 from .config import settings
 from .models import *
@@ -39,7 +40,7 @@ from .annotations import (
     digest,
     same_operation,
 )
-from .tasks import create_job, counts
+from .tasks import create_job, counts, job_counts
 from . import storage
 
 router = APIRouter(prefix="/api/v1")
@@ -257,7 +258,7 @@ def projects(
     return [
         row(x)
         for x in db.scalars(
-            query.order_by(Project.created_at.desc()).offset(offset).limit(limit)
+            query.order_by(Project.created_at.desc(), Project.id).offset(offset).limit(limit)
         ).all()
     ]
 
@@ -282,16 +283,6 @@ def project_detail(project_id: str, user=Depends(current_user), db=Depends(get_d
     data["item_count"] = db.scalar(
         select(func.count()).select_from(Item).where(Item.project_id == project_id)
     )
-    data["accepted_count"] = db.scalar(
-        select(func.count())
-        .select_from(Work)
-        .join(Item, Item.id == Work.item_id)
-        .where(
-            Item.project_id == project_id,
-            Work.schema_id == project.active_schema_id,
-            Work.state == "accepted",
-        )
-    )
     data["work_counts"] = {
         state: 0
         for state in ("unstarted", "draft", "submitted", "accepted", "returned")
@@ -309,6 +300,7 @@ def project_detail(project_id: str, user=Depends(current_user), db=Depends(get_d
             ).all()
         )
     )
+    data["accepted_count"] = data["work_counts"]["accepted"]
     return data
 
 
@@ -699,6 +691,7 @@ def items(
     project_id: str,
     dataset_id: str | None = None,
     state: str | None = None,
+    split: Literal["train", "val", "test"] | None = None,
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     user=Depends(current_user),
@@ -710,6 +703,10 @@ def items(
         query = query.join(DatasetItem, DatasetItem.item_id == Item.id).where(
             DatasetItem.dataset_id == dataset_id
         )
+        if split:
+            query = query.where(DatasetItem.split == split)
+    elif split:
+        fail("DATASET_REQUIRED", "请先选择数据版本再筛选划分。")
     if state:
         if state not in ("unstarted", "draft", "submitted", "accepted", "returned"):
             fail("INVALID_STATE", "标注筛选状态无效。")
@@ -828,6 +825,7 @@ def item_file(item_id: str, user=Depends(current_user), db=Depends(get_db)):
 def claim_next(
     project_id: str,
     exclude_item_id: str | None = None,
+    round_id: str | None = None,
     user=Depends(current_user),
     db=Depends(get_db),
 ):
@@ -853,6 +851,16 @@ def claim_next(
     )
     if exclude_item_id:
         query = query.where(Work.item_id != exclude_item_id)
+    if round_id:
+        from .active_learning import require_round
+
+        require_round(db, project, round_id)
+        query = (
+            query.join(LearningSample, LearningSample.item_id == Work.item_id)
+            .where(LearningSample.round_id == round_id)
+            .order_by(LearningSample.rank)
+            .with_for_update(of=Work, skip_locked=True)
+        )
     work = db.scalar(query.order_by(Work.id).limit(1))
     if not work:
         return {"item_id": None}
@@ -1044,6 +1052,10 @@ def submit(
         or revision.actor_id != user.id
     ):
         fail("REVISION_CONFLICT", "提交版本不匹配或非本人修订。", 409)
+    if body.round_id:
+        from .active_learning import log_feedback
+
+        log_feedback(db, project, revision, body)
     work.state = "submitted"
     work.submitted_id = revision.id
     work.claim_user_id = None
@@ -1132,15 +1144,14 @@ def job_info(db, job):
 @router.get("/projects/{project_id}/jobs")
 def jobs(project_id: str, user=Depends(current_user), db=Depends(get_db)):
     project_access(db, user, project_id)
-    return [
-        job_info(db, x)
-        for x in db.scalars(
-            select(Job)
-            .where(Job.project_id == project_id)
-            .order_by(Job.created_at.desc())
-            .limit(100)
-        ).all()
-    ]
+    page = db.scalars(
+        select(Job)
+        .where(Job.project_id == project_id)
+        .order_by(Job.created_at.desc(), Job.id)
+        .limit(100)
+    ).all()
+    totals = job_counts(db, [job.id for job in page])
+    return [{**row(job), "counts": totals[job.id]} for job in page]
 
 
 @router.get("/jobs/{job_id}")
@@ -1204,6 +1215,8 @@ def retry_job(
         fail("FORBIDDEN", "需要管理员。", 403)
     if parent.status not in ("failed", "partially_failed", "cancelled"):
         fail("INVALID_STATE", "只有失败或取消任务可重试。", 409)
+    if parent.type == "active_sampling" or parent.config.get("active_round_id"):
+        fail("ROUND_REQUIRED", "请在主动学习实验中重新发起任务。", 409)
     if parent.type == "agent":
         fail(
             "AGENT_RETRY_REQUIRED",
@@ -1220,6 +1233,10 @@ def retry_job(
         db, user, parent.project_id, parent.type, parent.config, key, list(failed)
     )
     child.parent_id = parent.id
+    if parent.type == "export":
+        export = db.get(Export, parent.config["export_id"])
+        if export and export.job_id == parent.id:
+            export.job_id = child.id
     db.commit()
     return job_info(db, child)
 
@@ -1453,9 +1470,11 @@ def usage(project_id: str, user=Depends(current_user), db=Depends(get_db)):
 def exports(project_id: str, user=Depends(current_user), db=Depends(get_db)):
     project_access(db, user, project_id, ("owner",))
     return [
-        row(x, ("snapshot",))
-        for x in db.scalars(
-            select(Export)
+        {**row(export, ("snapshot",)), "job_status": status}
+        for export, status in db.execute(
+            select(Export, Job.status)
+            .options(defer(Export.snapshot))
+            .outerjoin(Job, Job.id == Export.job_id)
             .where(Export.project_id == project_id)
             .order_by(Export.created_at.desc())
         ).all()

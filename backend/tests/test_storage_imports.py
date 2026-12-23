@@ -1,4 +1,4 @@
-import io, json, zipfile
+import io, json, os, subprocess, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from uuid import uuid4
@@ -26,10 +26,19 @@ def test_storage_concurrent_writes_and_symlink_escape(env, tmp_path):
         keys = list(pool.map(storage.put, [b"same-content"] * 12))
     assert len(set(keys)) == 1 and storage.read(keys[0]) == b"same-content"
     outside = tmp_path / "outside"
-    outside.write_bytes(b"secret")
-    (settings().storage_root / "link").symlink_to(outside)
+    outside.mkdir()
+    (outside / "secret").write_bytes(b"secret")
+    link = settings().storage_root / "link"
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        link.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError):
-        storage.read("link")
+        storage.read("link/secret")
 
 
 def test_s3_adapter_contract(env, monkeypatch):

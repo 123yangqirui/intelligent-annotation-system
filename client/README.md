@@ -3,10 +3,12 @@
 基于 Electron 的独立客户端，支持登录标注服务、选择项目、从指定 HTTP/HTTPS 地址提取网页文本或下载图片，并通过正式导入 API 提交任务和显示进度。需要项目负责人或管理员权限。
 
 ```bash
-cd /Users/bytedance/learn/futureproject/client
+cd client
 npm ci
 npm start
 ```
+
+以上命令从仓库根目录执行。在 Windows PowerShell 中使用 `npm.cmd`。如果需要通过镜像重新下载 Electron，可先设置 `$env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'` 再执行 `npm.cmd run install-runtime`。
 
 如果 Electron 运行时下载失败，执行 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run install-runtime` 后再启动。脚本会使用 npm 包附带的官方 SHA-256 校验文件检查运行时，校验失败时不会安装。
 

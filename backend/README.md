@@ -2,11 +2,15 @@
 
 后端当前包含身份、项目、数据、规范、修订、审核、导出、模型、任务、部署、评估和 Agent 接口。
 
+从仓库根目录执行。`local_infra.py` 用于 macOS；Windows 参见 [Windows 本地开发](../docs/实现与运行说明.md#windows-本地开发)。
+
 ```bash
-cd /Users/bytedance/learn/futureproject/backend
+cd backend
 uv sync --locked
+uv run python -m app.cli configure
 uv run python ../scripts/local_infra.py start
 uv run alembic upgrade head
+uv run python -m app.cli seed-demo
 uv run app/main.py
 ```
 

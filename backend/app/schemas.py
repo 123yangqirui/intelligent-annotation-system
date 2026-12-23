@@ -68,6 +68,8 @@ class SubmitInput(Input):
     schema_id: str
     revision_id: str
     expected_version: int = Field(ge=1)
+    round_id: str | None = None
+    active_seconds: int = Field(default=0, ge=0, le=86400)
 
 
 class ReviewInput(Input):

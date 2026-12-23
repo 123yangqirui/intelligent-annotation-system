@@ -230,6 +230,7 @@ def predict(db, model, job, project, schema, item):
         {
             "project": project.id,
             "item": item.content_hash,
+            "signals_version": 2,
             "schema": schema.id,
             "model": model.id,
             "config": model.config,

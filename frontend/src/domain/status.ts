@@ -15,6 +15,7 @@ export const jobLabels: Record<string, string> = {
   failed: "失败",
 };
 export const jobTypes: Record<string, string> = {
+  active_sampling: "主动学习选样",
   agent: "Agent 执行阶段",
   import: "数据导入",
   prediction: "模型预标注",

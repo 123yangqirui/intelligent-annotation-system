@@ -1,7 +1,9 @@
 # Vue3 + TypeScript 标注前端
 
+从仓库根目录执行。请使用 Node.js 22.22.2+（22 系列）、24.15.0+（24 系列）或 26+。
+
 ```bash
-cd /Users/bytedance/learn/futureproject/frontend
+cd frontend
 npm ci
 npm run dev
 ```
@@ -23,7 +25,11 @@ npm run dev
 
 前端提示权限不代替 API 授权。密码和 access token 不写 localStorage。图片通过带身份的 API 获取，Object URL 在离开页面时释放。
 
-修改后运行 `npm run build`，包含 Vue/TS 类型检查。
+文本分类中，未开始、草稿和已退回的样本在选定类别并停止修改 1 秒后自动保存。保存失败会保留当前选择，可点击“保存草稿”重试。审核修正需要显式提交，图像框仍可通过保存按钮或 Ctrl/⌘ S 保存。
+
+数据列表和待审核队列每页显示 50 条。导出页可以选择已发布的数据版本，打包完成后下载按钮自动启用。打包失败或取消时，可前往后台任务查看详情或重试。
+
+修改后运行 `npm test` 和 `npm run build`，后者包含 Vue/TS 类型检查。
 
 开发请求由 Vite `/api` 代理给 8000 端口，文档也通过 `/docs` 代理。正式静态部署使用 Nginx 配置。
 

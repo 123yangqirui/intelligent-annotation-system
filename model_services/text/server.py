@@ -40,10 +40,19 @@ def predict(body: Predict):
         raise HTTPException(
             422, "检查点 id2label 与项目标签名称不匹配；请先配置或训练分类头。"
         )
+    probabilities = {
+        model.config.id2label[i]: float(scores[i]) for i in model.config.id2label
+    }
+    distribution = (
+        {x["id"]: probabilities[x["name"]] for x in body.labels}
+        if set(probabilities) == {x["name"] for x in body.labels}
+        else None
+    )
     return {
         "content": {"task_type": "text_classification", "label_id": label["id"]},
         "signals": {
             "score": float(scores[index]),
+            "probabilities": distribution,
             "score_kind": "uncalibrated",
             "checkpoint": checkpoint,
         },

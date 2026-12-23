@@ -65,20 +65,23 @@ def create_job(db, user, project_id, kind, config, key, item_ids=None):
     return job
 
 
-def counts(db, job):
+def job_counts(db, job_ids):
     result = {
-        state: 0 for state in ("pending", "running", "succeeded", "failed", "cancelled")
+        job_id: dict.fromkeys(("pending", "running", "succeeded", "failed", "cancelled"), 0)
+        for job_id in job_ids
     }
-    result.update(
-        dict(
-            db.execute(
-                select(JobItem.status, func.count())
-                .where(JobItem.job_id == job.id)
-                .group_by(JobItem.status)
-            ).all()
-        )
-    )
+    if result:
+        for job_id, status, count in db.execute(
+            select(JobItem.job_id, JobItem.status, func.count())
+            .where(JobItem.job_id.in_(list(result)))
+            .group_by(JobItem.job_id, JobItem.status)
+        ):
+            result[job_id][status] = count
     return result
+
+
+def counts(db, job):
+    return job_counts(db, [job.id])[job.id]
 
 
 def ensure_actor(db, job):
@@ -147,6 +150,11 @@ def execute_job(job_id):
 
             export = db.get(Export, job.config["export_id"])
             job.result = export_data(db, export, lambda: check_active(db, job, lease))
+            job.status = "succeeded"
+        elif job.type == "active_sampling":
+            from .active_learning import select_batch
+
+            job.result = select_batch(db, job, project, lambda: check_active(db, job, lease))
             job.status = "succeeded"
         elif job.type == "prediction":
             from .inference import predict

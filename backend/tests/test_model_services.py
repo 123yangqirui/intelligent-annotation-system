@@ -66,10 +66,10 @@ def test_bert_service_checks_label_names(monkeypatch):
             return 0
 
         def __getitem__(self, key):
-            return 0.9
+            return [0.9, 0.1][key]
 
     class Model:
-        config = SimpleNamespace(id2label={0: "类别"})
+        config = SimpleNamespace(id2label={0: "类别", 1: "备选"})
 
         def eval(self):
             pass
@@ -112,9 +112,14 @@ def test_bert_service_checks_label_names(monkeypatch):
             == 422
         )
         data = client.post(
-            "/predict", json={"text": "样本", "labels": [{"name": "类别", "id": "A"}]}
+            "/predict",
+            json={
+                "text": "样本",
+                "labels": [{"name": "类别", "id": "A"}, {"name": "备选", "id": "B"}],
+            },
         ).json()
         assert (
             data["content"]["label_id"] == "A"
+            and data["signals"]["probabilities"] == {"A": 0.9, "B": 0.1}
             and data["signals"]["score_kind"] == "uncalibrated"
         )

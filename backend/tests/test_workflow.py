@@ -127,6 +127,18 @@ def test_text_revision_review_export_and_concurrency(client, accounts, workspace
     )
     assert response.status_code == 202, response.text
     job = response.json()
+    export_path = f"/api/v1/projects/{project['id']}/exports"
+    queued = client.get(export_path, headers=headers).json()[0]
+    assert queued["job_status"] == "queued" and "snapshot" not in queued
+    client.post(f"/api/v1/jobs/{job['id']}/cancel", headers=headers).raise_for_status()
+    assert client.get(export_path, headers=headers).json()[0]["job_status"] == "cancelled"
+    retry = client.post(
+        f"/api/v1/jobs/{job['id']}/retry",
+        headers={**headers, "Idempotency-Key": str(uuid4())},
+    )
+    assert retry.status_code == 202
+    job = retry.json()
+    assert client.get(export_path, headers=headers).json()[0]["job_id"] == job["id"]
     # 后续修改导致当前审核失效，但已固定导出快照仍引用之前版本。
     current = client.get(f"/api/v1/items/{item['id']}", headers=headers).json()
     edited, _ = save(client, item, schema, headers, current["work"]["version"])
@@ -137,6 +149,7 @@ def test_text_revision_review_export_and_concurrency(client, accounts, workspace
     execute_job.run(job["id"])
     finished = client.get(f"/api/v1/jobs/{job['id']}", headers=headers).json()
     assert finished["status"] == "succeeded", finished
+    assert client.get(export_path, headers=headers).json()[0]["job_status"] == "succeeded"
     response = client.get(
         f"/api/v1/exports/{finished['result']['export_id']}/download", headers=headers
     )

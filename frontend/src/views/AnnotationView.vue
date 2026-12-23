@@ -12,6 +12,20 @@ import { workLabels, statusTone } from "../domain/status";
 import ImageEditor, { type Box } from "../components/ImageEditor.vue";
 const route = useRoute(),
   router = useRouter();
+const roundId = computed(() =>
+  typeof route.query.round === "string" ? route.query.round : "",
+);
+const experimentId = computed(() =>
+  typeof route.query.learning === "string" ? route.query.learning : "",
+);
+let activeMs = 0;
+let visibleSince: number | null = null;
+function trackTime() {
+  const current = performance.now();
+  if (visibleSince !== null) activeMs += current - visibleSince;
+  visibleSince =
+    document.hidden || !roundId.value || loading.value ? null : current;
+}
 const data = ref<any>(null),
   project = ref<any>(null);
 const labelId = ref(""),
@@ -34,6 +48,7 @@ let previousUrl = "",
   claimTimer: number | undefined;
 let claimed: { itemId: string; schemaId: string } | null = null;
 let pendingSave: { fingerprint: string; operationId: string } | null = null;
+let autosaveTimer: number | undefined;
 const canAnnotate = computed(() =>
   ["admin", "owner", "annotator"].includes(project.value?.role),
 );
@@ -86,6 +101,9 @@ async function renew() {
   }
 }
 async function load() {
+  window.clearTimeout(autosaveTimer);
+  activeMs = 0;
+  visibleSince = null;
   const generation = ++loadGeneration,
     itemId = String(route.params.id);
   loading.value = true;
@@ -148,7 +166,10 @@ async function load() {
   } catch (e) {
     if (generation === loadGeneration) error.value = (e as Error).message;
   } finally {
-    if (generation === loadGeneration) loading.value = false;
+    if (generation === loadGeneration) {
+      loading.value = false;
+      trackTime();
+    }
   }
 }
 function updateBoxes(value: Box[]) {
@@ -214,6 +235,7 @@ function content() {
       };
 }
 async function save() {
+  window.clearTimeout(autosaveTimer);
   if (!canEdit.value || reviewMode.value)
     throw new Error("当前不能保存标注；审核修正请使用“修正并接受”。");
   if (!labelId.value && project.value.task_type === "text_classification")
@@ -239,11 +261,33 @@ async function save() {
   dirty.value = false;
   notice.value = "草稿已保存。";
 }
+watch([labelId, dirty], () => {
+  window.clearTimeout(autosaveTimer);
+  if (
+    !dirty.value ||
+    !labelId.value ||
+    reviewMode.value ||
+    !canEdit.value ||
+    project.value?.task_type !== "text_classification" ||
+    !["unstarted", "draft", "returned"].includes(data.value.work.state)
+  )
+    return;
+  autosaveTimer = window.setTimeout(() => {
+    if (dirty.value && canEdit.value && !reviewMode.value) void action(save);
+  }, 1000);
+});
 async function submit() {
   if (dirty.value || !data.value.work.draft_id) await save();
+  trackTime();
   data.value.work = await post(`/items/${data.value.id}/submit`, {
     schema_id: data.value.schema.id,
     revision_id: data.value.work.draft_id,
+    ...(roundId.value
+      ? {
+          round_id: roundId.value,
+          active_seconds: Math.min(86400, Math.floor(activeMs / 1000)),
+        }
+      : {}),
     expected_version: data.value.work.version,
   });
   claimed = null;
@@ -274,7 +318,7 @@ async function correctAndReview() {
   await load();
   notice.value = "已保存审核修正并接受。";
 }
-async function leave() {
+async function flushEdits() {
   if (dirty.value) {
     if (reviewMode.value) {
       error.value = "审核修正尚未提交，请完成修正或放弃本地修改后离开。";
@@ -287,22 +331,48 @@ async function leave() {
       return false;
     }
   }
+  return true;
+}
+async function leave() {
+  if (dirty.value && busy.value) return false;
+  if (dirty.value) {
+    busy.value = true;
+    try {
+      if (!(await flushEdits())) return false;
+    } finally {
+      busy.value = false;
+    }
+  }
   await release();
   return true;
 }
 async function next() {
-  if (!(await leave())) return;
+  // The route guard releases the current claim only once a destination exists.
+  if (!(await flushEdits())) return;
   if (reviewMode.value) {
     const queue: any[] = await api(`/projects/${project.value.id}/reviews`);
     const nextItem = queue.find((x) => x.item_id !== data.value.id);
     if (nextItem) await router.push(`/annotate/${nextItem.item_id}?review=1`);
     else notice.value = "当前没有其他待审核数据。";
   } else {
+    const params = new URLSearchParams({ exclude_item_id: data.value.id });
+    if (roundId.value) params.set("round_id", roundId.value);
     const result: any = await post(
-      `/projects/${project.value.id}/claims/next?exclude_item_id=${data.value.id}`,
+      `/projects/${project.value.id}/claims/next?${params}`,
     );
-    if (result.item_id) await router.push(`/annotate/${result.item_id}`);
-    else notice.value = "没有其他可领取的数据。";
+    if (result.item_id) {
+      const context = roundId.value
+        ? "?" +
+          new URLSearchParams({
+            round: roundId.value,
+            learning: experimentId.value,
+          })
+        : "";
+      await router.push(`/annotate/${result.item_id}${context}`);
+    } else
+      notice.value = roundId.value
+        ? "本轮没有其他可领取的样本，请返回主动学习查看进度。"
+        : "没有其他可领取的数据。";
   }
 }
 onBeforeRouteLeave(leave);
@@ -346,12 +416,15 @@ function shortcut(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  document.addEventListener("visibilitychange", trackTime);
   window.addEventListener("beforeunload", beforeUnload);
   window.addEventListener("keydown", shortcut);
   claimTimer = window.setInterval(renew, 60000);
 });
 onUnmounted(() => {
+  document.removeEventListener("visibilitychange", trackTime);
   loadGeneration++;
+  window.clearTimeout(autosaveTimer);
   window.clearInterval(claimTimer);
   release();
   if (previousUrl) URL.revokeObjectURL(previousUrl);
@@ -363,8 +436,18 @@ onUnmounted(() => {
   <main class="annotation-workspace" v-if="data">
     <div class="page-title annotation-toolbar">
       <div>
-        <RouterLink :to="`/projects/${data.project_id}`" class="back-link"
-          >← {{ project?.name || "返回项目" }}</RouterLink
+        <RouterLink
+          :to="
+            `/projects/${data.project_id}` +
+            (experimentId
+              ? '?learning=' + encodeURIComponent(experimentId)
+              : '')
+          "
+          class="back-link"
+          >←
+          {{
+            experimentId ? "返回主动学习" : project?.name || "返回项目"
+          }}</RouterLink
         >
         <h1>标注工作台</h1>
         <p class="muted small">
@@ -403,6 +486,7 @@ onUnmounted(() => {
         >1–9 选择标签 · Ctrl/⌘ S 保存 · Ctrl/⌘ Enter 提交 · Alt → 下一条</span
       ><button
         v-if="dirty || claimConflict"
+        :disabled="busy"
         class="quiet"
         @click="
           dirty = false;
